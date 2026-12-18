@@ -19,6 +19,7 @@ C'est une appli séparée (`com.monpressing.app`) : elle s'installe **à côté*
 | Plus › Assistant du patron | Questions en français, à l'écrit ou au micro ; réponses lues à voix haute ou envoyées sur WhatsApp |
 | Plus › Conseils de détachage | Photo de la tache → conseils de l'IA selon le tissu ; guide utilisable sans internet |
 | Plus › Intelligence artificielle | Clé API Claude (console.anthropic.com), gardée dans le téléphone et jamais mise dans les sauvegardes |
+| Plus › Commandes en ligne | **Espace client** sur internet (`…/monpressing/client/`) : le client commande **sans compte** ou se connecte avec **son numéro + un code à 4 chiffres** ; il demande le **ramassage à domicile** (adresse, jour, moment) et la **livraison**, suit **ses habits** (reçu → lavage → repassage → prêt), voit **ses factures et ce qu'il doit**, et garde ses infos pour recommander. Dans l'appli : accepter / refuser avec message WhatsApp, **🧾 Faire la facture** déjà remplie, **comptes à confirmer** (les factures ne sont visibles qu'après confirmation), nouveau code pour un client. Installation : même projet Supabase que la sauvegarde + un code SQL à coller une fois. |
 | Sauvegarde | Sauvegarde chiffrée en ligne dans le **même bucket Supabase que Smart Pressing (`sauvegardes`)**, dans son propre dossier `sauvegardes/monpressing/`. Restaure aussi les **sauvegardes de Smart Pressing**. |
 
 Sans clé IA, tout marche quand même : la dictée, les idées de promotions, les profils, la date conseillée, la caisse

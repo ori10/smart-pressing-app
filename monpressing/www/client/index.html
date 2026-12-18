@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f2d57">
+  <title>Mon pressing</title>
+  <link rel="icon" href="../icons/icon-192.png">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Mon pressing">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="stylesheet" href="../css/app.css">
+  <style>
+    body { padding-bottom: 24px; }
+    .hero { text-align: center; padding: 18px 6px 6px; }
+    .hero img { width: 84px; height: 84px; border-radius: 20px; object-fit: contain; background: #fff; box-shadow: 0 2px 8px rgba(16,32,60,.12); }
+    .hero h1 { margin-top: 10px; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: #e3e9f1; border-radius: 12px; padding: 4px; margin-bottom: 12px; }
+    .tabs a { text-align: center; padding: 10px 4px; border-radius: 9px; font-weight: 700; font-size: .88rem; color: var(--muted); text-decoration: none; }
+    .tabs a.on { background: #fff; color: var(--navy); box-shadow: 0 1px 2px rgba(16,32,60,.1); }
+    .track { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin: 10px 0 6px; }
+    .track span { height: 6px; border-radius: 3px; background: var(--line); }
+    .track span.on { background: var(--green); }
+    .track-l { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; font-size: .68rem; color: var(--muted); text-align: center; }
+    .kv { display: flex; justify-content: space-between; gap: 10px; font-size: .92rem; padding: 3px 0; }
+    .owe { background: var(--soft-red); color: var(--red); border-radius: var(--r); padding: 14px; margin-bottom: 12px; }
+    .owe b { font-size: 1.6rem; display: block; }
+    .totalbar { bottom: 10px; }
+    .sticky-go { position: sticky; bottom: 10px; }
+    .pinbox { letter-spacing: .6em; text-align: center; font-size: 1.4rem; font-weight: 800; }
+    #toast { bottom: 24px; }
+    .msg { background: var(--soft-blue); border-radius: 10px; padding: 8px 10px; margin-top: 8px; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <header class="top" id="top"><span class="title" id="t-title">Mon pressing</span><span id="t-right"></span></header>
+  <main id="view"><div class="empty">Chargement…</div></main>
+  <div id="toast"></div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var esc = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var money = function (n) { return Math.round(n || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ') + ' F'; };
+  var store = {
+    get: function (k) { try { return JSON.parse(localStorage.getItem('mpc_' + k)); } catch (e) { return null; } },
+    set: function (k, v) { try { if (v == null) localStorage.removeItem('mpc_' + k); else localStorage.setItem('mpc_' + k, JSON.stringify(v)); } catch (e) {} },
+  };
+  var MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  var JOURS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
+  function fdate(s, heure) {
+    if (!s) return '';
+    var d = new Date(String(s).length === 10 ? s + 'T12:00' : s);
+    if (isNaN(d)) return '';
+    var t = JOURS[d.getDay()] + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()];
+    return heure ? t + ' à ' + d.getHours() + ' h ' + String(d.getMinutes()).padStart(2, '0') : t;
+  }
+  function isoJour(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function waNum(p) { var d = String(p || '').replace(/\D/g, ''); if (!d) return ''; if (d.indexOf('00') === 0) d = d.slice(2); if (d.indexOf('229') !== 0 || d.length <= 10) d = '229' + d; return d; }
+
+  // ---------- configuration (adresse du projet + clé publique, venues du lien du pressing) ----------
+  function lireConf() {
+    var h = decodeURIComponent(location.hash.replace(/^#/, ''));
+    var m = h.match(/^(c|u)=([^~]+)~(.+)$/);
+    if (m) {
+      var conf = { url: m[1] === 'c' ? 'https://' + m[2] + '.supabase.co' : m[2], key: m[3] };
+      store.set('conf', conf);
+      return conf;
+    }
+    return store.get('conf');
+  }
+  var CONF = lireConf();
+  var B = store.get('boutique') || null;   // boutique (prix, coordonnées), gardée pour s'afficher sans attendre
+  var J = store.get('jeton') || '';
+  var ESP = null;                          // espace du client connecté
+
+  function rpc(fn, args) {
+    var k = CONF.key;
+    var h = { apikey: k, 'Content-Type': 'application/json' };
+    if (k.indexOf('eyJ') === 0) h.Authorization = 'Bearer ' + k;
+    return fetch(CONF.url.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn, { method: 'POST', headers: h, body: JSON.stringify(args || {}) })
+      .catch(function () { throw new Error('Pas de connexion internet. Réessayez.'); })
+      .then(function (res) {
+        return res.text().then(function (t) {
+          var j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+          if (!res.ok) {
+            var msg = (j && (j.message || j.hint)) || ('Erreur ' + res.status);
+            if (/Session expirée/.test(msg)) { J = ''; store.set('jeton', null); }
+            throw new Error(msg);
+          }
+          if (j && j.erreur) throw new Error(j.erreur);
+          return j;
+        });
+      });
+  }
+
+  // ---------- affichage ----------
+  var toastT = null;
+  function toast(msg, err) {
+    var t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+    clearTimeout(toastT); toastT = setTimeout(function () { t.className = ''; }, 3500);
+  }
+  function view(html) { var v = $('#view'); v.innerHTML = html; window.scrollTo(0, 0); return v; }
+  function top(title, right) { $('#t-title').textContent = title; $('#t-right').innerHTML = right || ''; }
+  function busy(btn, fn) {
+    if (btn.disabled) return;
+    var txt = btn.innerHTML; btn.disabled = true; btn.innerHTML = 'Patientez…';
+    Promise.resolve().then(fn).catch(function (e) { toast(e.message || String(e), true); })
+      .then(function () { if (document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = txt; } });
+  }
+  function aller(ecran, arg) { history.pushState({ e: ecran, a: arg }, ''); ECRANS[ecran](arg); }
+  window.addEventListener('popstate', function (e) { var s = e.state || { e: 'accueil' }; (ECRANS[s.e] || ECRANS.accueil)(s.a); });
+  function waPressing(texte) {
+    var n = waNum(B && B.telephone);
+    if (!n) { toast('Numéro du pressing inconnu.', true); return; }
+    window.open('https://wa.me/' + n + '?text=' + encodeURIComponent(texte), '_blank');
+  }
+  function lienWa(label, texte) { return '<button class="btn wa block" data-wa="' + esc(texte) + '">' + label + '</button>'; }
+  document.addEventListener('click', function (e) { var b = e.target.closest('[data-wa]'); if (b) waPressing(b.dataset.wa); });
+  var ETAPES = ['Reçu', 'Lavage', 'Repassage', 'Contrôle', 'Prêt'];
+  var STATUT = {
+    nouvelle: ['Envoyée, en attente du pressing', 'orange'], acceptee: ['Acceptée : ramassage prévu', 'blue'],
+    ramassee: ['Habits ramassés', 'blue'], facturee: ['Prise en charge', 'green'], refusee: ['Refusée', 'red'], annulee: ['Annulée', 'done'],
+  };
+
+  function entete() {
+    if (!B) return '';
+    return '<div class="hero">' + (B.logo ? '<img src="' + B.logo + '" alt="">' : '') + '<h1>' + esc(B.nom) + '</h1>'
+      + (B.ville ? '<p class="muted" style="margin:2px 0 0">' + esc(B.ville) + '</p>' : '') + '</div>';
+  }
+  function chargerBoutique() {
+    return rpc('mp_boutique').then(function (b) {
+      if (!b || !b.nom) throw new Error('Le pressing n’a pas encore ouvert ses commandes en ligne.');
+      B = b; store.set('boutique', b); document.title = b.nom;
+      return b;
+    });
+  }
+  function chargerEspace() {
+    return rpc('mp_espace', { p_jeton: J }).then(function (r) { ESP = r; return r; });
+  }
+
+  var ECRANS = {};
+
+  // ----- accueil -----
+  ECRANS.accueil = function () {
+    if (J) return ECRANS.espace();
+    top(B ? B.nom : 'Mon pressing');
+    var v = view(entete() + '<div class="card stack">'
+      + '<p style="margin:0">' + esc((B && B.accueil) || 'On vient chercher vos habits chez vous et on vous les rapporte propres et repassés.') + '</p>'
+      + (B && B.ferme ? '<div class="note">Les commandes en ligne sont fermées pour le moment.</div>' : '')
+      + '<button class="btn primary big block" id="a-cmd">🧺 Commander sans compte</button>'
+      + '<button class="btn navy big block" id="a-log">Se connecter</button>'
+      + '<button class="btn ghost block" id="a-new">Créer mon compte</button>'
+      + '<p class="small muted" style="margin:0">Avec un compte, vous suivez vos habits au pressing, vos factures, et vous recommandez en un toucher.</p></div>'
+      + (B && B.telephone ? lienWa('💬 Écrire au pressing sur WhatsApp', 'Bonjour, ') : ''));
+    $('#a-cmd', v).onclick = function () { aller('commander'); };
+    $('#a-log', v).onclick = function () { aller('connexion'); };
+    $('#a-new', v).onclick = function () { aller('inscription'); };
+  };
+
+  // ----- connexion -----
+  ECRANS.connexion = function () {
+    top('Se connecter', '<button class="pill" id="t-back">Retour</button>');
+    $('#t-back').onclick = function () { history.back(); };
+    var v = view(entete() + '<div class="card stack">'
+      + '<div><label class="f">Numéro WhatsApp</label><input class="i" id="c-tel" type="tel" inputmode="tel" placeholder="01 61 00 00 00" value="' + esc(store.get('tel') || '') + '"></div>'
+      + '<div><label class="f">Code secret (4 chiffres)</label><input class="i pinbox" id="c-code" type="password" inputmode="numeric" maxlength="4" autocomplete="current-password"></div>'
+      + '<button class="btn navy big block" id="c-go">Se connecter</button>'
+      + '<p class="small muted" style="margin:0">Code oublié ? Demandez au pressing de vous en donner un nouveau.</p></div>'
+      + (B && B.telephone ? lienWa('💬 J’ai oublié mon code', 'Bonjour, j’ai oublié le code de mon compte en ligne. Mon numéro : ') : '')
+      + '<button class="btn ghost block" id="c-new" style="margin-top:10px">Pas encore de compte ? Créer mon compte</button>');
+    $('#c-new', v).onclick = function () { aller('inscription'); };
+    $('#c-code', v).onkeydown = function (e) { if (e.key === 'Enter') $('#c-go', v).click(); };
+    $('#c-go', v).onclick = function (e) {
+      busy(e.currentTarget, function () {
+        var tel = $('#c-tel', v).value;
+        return rpc('mp_connexion', { p_tel: tel, p_code: $('#c-code', v).value.trim() }).then(function (r) {
+          J = r.jeton; store.set('jeton', J); store.set('tel', tel);
+          history.replaceState({ e: 'espace' }, ''); return ECRANS.espace();
+        });
+      });
+    };
+  };
+
+  // ----- inscription -----
+  ECRANS.inscription = function (pre) {
+    pre = pre || {};
+    top('Créer mon compte', '<button class="pill" id="t-back">Retour</button>');
+    $('#t-back').onclick = function () { history.back(); };
+    var v = view('<div class="card stack">'
+      + '<div class="seg sex" id="i-sex"><a data-sex="M"' + (pre.sexe === 'M' ? ' class="on"' : '') + '>Monsieur</a><a data-sex="F"' + (pre.sexe === 'F' ? ' class="on"' : '') + '>Madame</a></div>'
+      + '<div class="grid2"><div><label class="f">Nom</label><input class="i" id="i-nom" autocapitalize="characters" value="' + esc(pre.nom || '') + '"></div>'
+      + '<div><label class="f">Prénom</label><input class="i" id="i-prenom" autocapitalize="words" value="' + esc(pre.prenom || '') + '"></div></div>'
+      + '<div><label class="f">Numéro WhatsApp</label><input class="i" id="i-tel" type="tel" inputmode="tel" placeholder="01 61 00 00 00" value="' + esc(pre.telephone || '') + '"></div>'
+      + '<div><label class="f">Adresse (pour le ramassage)</label><input class="i" id="i-adr" placeholder="Rue, maison, couleur du portail…" value="' + esc(pre.adresse || '') + '"></div>'
+      + '<div class="grid2"><div><label class="f">Quartier</label><input class="i" id="i-q" value="' + esc(pre.quartier || '') + '"></div>'
+      + '<div><label class="f">Repère</label><input class="i" id="i-rep" placeholder="près de…" value="' + esc(pre.repere || '') + '"></div></div>'
+      + '<div class="grid2"><div><label class="f">Choisissez un code (4 chiffres)</label><input class="i pinbox" id="i-code" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password"></div>'
+      + '<div><label class="f">Répétez le code</label><input class="i pinbox" id="i-code2" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password"></div></div>'
+      + '<button class="btn primary big block" id="i-go">Créer mon compte</button>'
+      + '<p class="small muted" style="margin:0">Retenez bien votre code : il vous sera demandé pour vous connecter. Le pressing confirmera votre compte pour afficher vos factures.</p></div>');
+    $('#i-sex', v).onclick = function (e) { var a = e.target.closest('[data-sex]'); if (!a) return; $$('#i-sex a', v).forEach(function (x) { x.classList.toggle('on', x === a); }); };
+    $('#i-go', v).onclick = function (e) {
+      busy(e.currentTarget, function () {
+        var code = $('#i-code', v).value.trim();
+        if (!/^\d{4}$/.test(code)) throw new Error('Le code doit avoir 4 chiffres.');
+        if (code !== $('#i-code2', v).value.trim()) throw new Error('Les deux codes ne sont pas pareils.');
+        var s = $('#i-sex a.on', v);
+        var tel = $('#i-tel', v).value;
+        return rpc('mp_inscription', { p_tel: tel, p_code: code, p_nom: $('#i-nom', v).value.trim().toUpperCase(), p_prenom: $('#i-prenom', v).value.trim(),
+          p_sexe: s ? s.dataset.sex : '', p_adresse: $('#i-adr', v).value.trim(), p_quartier: $('#i-q', v).value.trim(), p_repere: $('#i-rep', v).value.trim() })
+          .then(function (r) {
+            J = r.jeton; store.set('jeton', J); store.set('tel', tel);
+            toast('Compte créé ✔'); history.replaceState({ e: 'espace' }, ''); return ECRANS.espace();
+          });
+      });
+    };
+  };
+
+  // ----- commander (avec ou sans compte) -----
+  ECRANS.commander = function () {
+    var c = ESP && J ? ESP.compte : null;
+    var brouillon = store.get('brouillon') || {};
+    var qte = brouillon.qte || {};
+    top('Nouvelle commande', '<button class="pill" id="t-back">Retour</button>');
+    $('#t-back').onclick = function () { history.back(); };
+    var demain = new Date(Date.now() + 864e5), min = isoJour(new Date()), max = isoJour(new Date(Date.now() + 30 * 864e5));
+    var crs = (B && B.creneaux) || ['Matin', 'Après-midi', 'Soir'];
+    var arts = (B && B.articles) || [];
+    var v = view(
+      (c ? '' : '<div class="card stack"><b>Vous</b>'
+        + '<div class="grid2"><div><label class="f">Nom</label><input class="i" id="o-nom" autocapitalize="characters"></div>'
+        + '<div><label class="f">Prénom</label><input class="i" id="o-prenom" autocapitalize="words"></div></div>'
+        + '<div><label class="f">Numéro WhatsApp</label><input class="i" id="o-tel" type="tel" inputmode="tel" placeholder="01 61 00 00 00"></div></div>')
+      + '<div class="card stack"><b>🚚 Ramassage chez vous</b>'
+      + '<div><label class="f">Adresse</label><input class="i" id="o-adr" placeholder="Rue, maison, couleur du portail…" value="' + esc(c ? c.adresse : '') + '"></div>'
+      + '<div class="grid2"><div><label class="f">Quartier</label><input class="i" id="o-q" value="' + esc(c ? c.quartier : '') + '"></div>'
+      + '<div><label class="f">Repère</label><input class="i" id="o-rep" placeholder="près de…" value="' + esc(c ? c.repere : '') + '"></div></div>'
+      + '<div class="grid2"><div><label class="f">Jour</label><input class="i" id="o-date" type="date" min="' + min + '" max="' + max + '" value="' + isoJour(demain) + '"></div>'
+      + '<div><label class="f">Moment</label><select class="i" id="o-cr">' + crs.map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select></div></div>'
+      + '<label class="check"><input type="checkbox" id="o-liv" checked> Me rapporter les habits propres</label>'
+      + (c ? '<label class="check"><input type="checkbox" id="o-garder" checked> Garder cette adresse pour la prochaine fois</label>' : '')
+      + '</div>'
+      + '<div class="card"><b>Vos habits</b><p class="small muted" style="margin:4px 0 6px">Facultatif : on compte tout ensemble au ramassage.</p>'
+      + (arts.map(function (a) {
+        return '<div class="art' + (qte[a.id] > 0 ? ' on' : '') + '" data-id="' + a.id + '"><div class="name">' + esc(a.nom) + '<div class="price">' + money(a.prix) + '</div></div>'
+          + '<div class="qty"><button class="minus" data-d="-1" type="button">−</button><output>' + (qte[a.id] || 0) + '</output><button class="plus" data-d="1" type="button">+</button></div></div>';
+      }).join('') || '<div class="empty">Liste des prix pas encore publiée.</div>') + '</div>'
+      + '<div class="card"><label class="f">Remarque pour le pressing</label><textarea class="i" id="o-note" rows="2" placeholder="Taches, habit délicat, heure précise…"></textarea></div>'
+      + '<div class="totalbar"><div class="row between"><span>Estimation</span><span class="big" id="o-tot">0 F</span></div>'
+      + '<div class="small" id="o-det" style="opacity:.85"></div>'
+      + '<button class="btn primary big block" id="o-go" style="margin-top:10px">Envoyer la commande</button></div>');
+    function calc() {
+      var n = 0, t = 0;
+      arts.forEach(function (a) { var q = qte[a.id] || 0; n += q; t += q * a.prix; });
+      var f = B && B.frais || 0;
+      $('#o-tot', v).textContent = money(t + f);
+      $('#o-det', v).textContent = [n ? n + ' pièce(s) : ' + money(t) : 'Pièces comptées au ramassage', f ? 'déplacement ' + money(f) : ''].filter(Boolean).join(' · ') + ' · le prix final est sur la facture';
+      store.set('brouillon', { qte: qte });
+    }
+    v.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-d]'); if (!b) return;
+      var row = b.closest('.art'), id = row.dataset.id;
+      qte[id] = Math.max(0, (qte[id] || 0) + Number(b.dataset.d));
+      $('output', row).textContent = qte[id]; row.classList.toggle('on', qte[id] > 0); calc();
+    });
+    calc();
+    $('#o-go', v).onclick = function (e) {
+      busy(e.currentTarget, function () {
+        var cmd = {
+          adresse: $('#o-adr', v).value.trim(), quartier: $('#o-q', v).value.trim(), repere: $('#o-rep', v).value.trim(),
+          date: $('#o-date', v).value, creneau: $('#o-cr', v).value, livraison: $('#o-liv', v).checked, note: $('#o-note', v).value.trim(),
+          garder: !!($('#o-garder', v) && $('#o-garder', v).checked),
+          articles: Object.keys(qte).filter(function (k) { return qte[k] > 0; }).map(function (k) { return { id: Number(k), qte: qte[k] }; }),
+        };
+        var invite = null;
+        if (!c) {
+          invite = { nom: $('#o-nom', v).value.trim().toUpperCase(), prenom: $('#o-prenom', v).value.trim(), telephone: $('#o-tel', v).value };
+          if (invite.nom.length < 2) throw new Error('Indiquez votre nom.');
+          cmd.nom = (invite.nom + ' ' + invite.prenom).trim(); cmd.telephone = invite.telephone;
+          store.set('tel', invite.telephone);
+        }
+        return rpc('mp_commander', { p_jeton: c ? J : null, p_cmd: cmd }).then(function (r) {
+          store.set('brouillon', null);
+          history.replaceState({ e: 'fait' }, '');
+          ECRANS.fait({ id: r.id, cmd: cmd, invite: invite ? Object.assign(invite, { adresse: cmd.adresse, quartier: cmd.quartier, repere: cmd.repere }) : null });
+        });
+      });
+    };
+  };
+
+  // ----- commande envoyée -----
+  ECRANS.fait = function (x) {
+    if (!x) return ECRANS.accueil();
+    top('Commande envoyée');
+    var cmd = x.cmd;
+    var texte = 'Bonjour, je viens d’envoyer la commande en ligne n°' + x.id + '. Ramassage le ' + fdate(cmd.date) + ' (' + cmd.creneau + ') à ' + cmd.adresse + (cmd.quartier ? ', ' + cmd.quartier : '') + '.';
+    var v = view('<div class="card stack" style="text-align:center"><div style="font-size:3rem">✅</div><h1>Commande n°' + x.id + ' envoyée</h1>'
+      + '<p style="margin:0">Le pressing va la confirmer et passera le <b>' + esc(fdate(cmd.date)) + '</b> (' + esc(cmd.creneau) + ').</p>'
+      + '<p class="small muted" style="margin:0">Vous recevrez un message WhatsApp de confirmation.</p></div>'
+      + lienWa('💬 Prévenir le pressing sur WhatsApp', texte)
+      + (x.invite ? '<div class="card stack" style="margin-top:12px"><b>Suivre vos habits ?</b><p class="small muted" style="margin:0">Créez votre compte en 30 secondes : vous verrez où en sont vos habits et vos factures.</p>'
+        + '<button class="btn navy block" id="f-new">Créer mon compte</button></div>'
+        : '<button class="btn navy big block" id="f-esp" style="margin-top:12px">Voir mes commandes</button>')
+      + '<button class="btn ghost block" id="f-home" style="margin-top:10px">Retour à l’accueil</button>');
+    if ($('#f-new', v)) $('#f-new', v).onclick = function () { aller('inscription', x.invite); };
+    if ($('#f-esp', v)) $('#f-esp', v).onclick = function () { history.replaceState({ e: 'espace', a: 'cmd' }, ''); ECRANS.espace('cmd'); };
+    $('#f-home', v).onclick = function () { history.replaceState({ e: 'accueil' }, ''); ECRANS.accueil(); };
+  };
+
+  // ----- espace du client -----
+  var onglet = 'habits';
+  ECRANS.espace = function (tab) {
+    if (!J) return ECRANS.accueil();
+    if (tab) onglet = tab;
+    top(B ? B.nom : 'Mon pressing', '<button class="pill" id="t-out">Déconnexion</button>');
+    $('#t-out').onclick = function () { J = ''; ESP = null; store.set('jeton', null); history.replaceState({ e: 'accueil' }, ''); ECRANS.accueil(); toast('Vous êtes déconnecté'); };
+    if (!ESP) view('<div class="empty">Chargement de votre espace…</div>');
+    else dessinerEspace();
+    chargerEspace().then(dessinerEspace).catch(function (e) {
+      if (!J) { toast(e.message, true); return ECRANS.connexion(); }
+      if (!ESP) view('<div class="flash err">' + esc(e.message) + '</div><button class="btn block" id="e-re">Réessayer</button>');
+      else toast(e.message, true);
+      var re = $('#e-re'); if (re) re.onclick = function () { ECRANS.espace(); };
+    });
+  };
+  function dessinerEspace() {
+    var c = ESP.compte, suivi = ESP.suivi || [], cmds = ESP.commandes || [];
+    var enCours = suivi.filter(function (s) { return !s.rendu; }), dues = suivi.filter(function (s) { return s.reste > 0; });
+    var doit = dues.reduce(function (a, s) { return a + s.reste; }, 0);
+    var civ = c.sexe === 'F' ? 'Madame' : c.sexe === 'M' ? 'Monsieur' : '';
+    var html = '<h1>Bonjour ' + esc((civ + ' ' + c.nom).trim()) + ' 👋</h1><p class="muted" style="margin:4px 0 12px">' + (ESP.suivi ? enCours.length + ' commande(s) au pressing' : 'Bienvenue dans votre espace') + '</p>'
+      + (B && !B.ferme ? '<button class="btn primary big block" id="e-cmd" style="margin-bottom:12px">🧺 Nouvelle commande</button>' : '')
+      + (doit > 0 ? '<div class="owe"><span class="small">Reste à payer</span><b>' + money(doit) + '</b><span class="small">sur ' + dues.length + ' facture(s)</span></div>' : '')
+      + '<div class="tabs"><a data-t="habits"' + (onglet === 'habits' ? ' class="on"' : '') + '>Mes habits</a><a data-t="cmd"' + (onglet === 'cmd' ? ' class="on"' : '') + '>Commandes</a><a data-t="infos"' + (onglet === 'infos' ? ' class="on"' : '') + '>Mes infos</a></div>'
+      + '<div id="e-body"></div>';
+    var v = view(html);
+    if ($('#e-cmd', v)) $('#e-cmd', v).onclick = function () { aller('commander'); };
+    $('.tabs', v).onclick = function (e) { var a = e.target.closest('[data-t]'); if (!a) return; onglet = a.dataset.t; dessinerEspace(); };
+    var body = $('#e-body', v);
+    if (onglet === 'habits') body.innerHTML = ongletHabits(suivi);
+    else if (onglet === 'cmd') { body.innerHTML = ongletCommandes(cmds); lierCommandes(body); }
+    else { body.innerHTML = ongletInfos(c); lierInfos(body, c); }
+  }
+  function carteFacture(s) {
+    var tone = s.rendu ? 'done' : s.etape >= 4 ? 'green' : 'blue';
+    return '<div class="card edge ' + tone + '"><div class="row between"><b>Facture N°' + s.n + '</b><span class="badge ' + tone + '">' + esc(s.statut) + '</span></div>'
+      + '<p class="small muted" style="margin:4px 0 0">Déposée le ' + esc(fdate(s.date)) + ' · ' + s.pieces + ' pièce(s)</p>'
+      + '<p class="small" style="margin:4px 0 0">' + esc(s.articles) + '</p>'
+      + (s.rendu ? '' : '<div class="track">' + ETAPES.map(function (x, i) { return '<span class="' + (i <= s.etape ? 'on' : '') + '"></span>'; }).join('') + '</div>'
+        + '<div class="track-l">' + ETAPES.map(function (x) { return '<span>' + x + '</span>'; }).join('') + '</div>'
+        + (s.rendre ? '<p class="small" style="margin:8px 0 0">' + (s.etape >= 4 ? '✅ Prêt ! ' : '') + (s.livraison ? 'Livraison prévue' : 'À retirer') + ' le <b>' + esc(fdate(s.rendre, true)) + '</b>' + (s.livraison ? ' · ' + esc(s.livraison) : '') + '</p>' : ''))
+      + '<div style="margin-top:8px"><div class="kv"><span>Total</span><b>' + money(s.total) + '</b></div>'
+      + (s.paye ? '<div class="kv"><span>Déjà payé</span><span>' + money(s.paye) + '</span></div>' : '')
+      + (s.reste > 0 ? '<div class="kv" style="color:var(--red)"><span>Reste à payer</span><b>' + money(s.reste) + '</b></div>' : '<div class="kv" style="color:var(--green)"><span>Payée</span><b>✓</b></div>')
+      + '</div></div>';
+  }
+  function ongletHabits(suivi) {
+    if (!ESP.suivi) return '<div class="note">Le pressing doit encore confirmer votre compte. Ensuite, vos habits et vos factures s’afficheront ici.</div>'
+      + (B && B.telephone ? '<div style="margin-top:10px">' + lienWa('💬 Demander la confirmation', 'Bonjour, je viens de créer mon compte en ligne. Pouvez-vous le confirmer ? Mon nom : ' + ESP.compte.nom + ' ' + (ESP.compte.prenom || '')) + '</div>' : '');
+    var enCours = suivi.filter(function (s) { return !s.rendu; }), rendus = suivi.filter(function (s) { return s.rendu; });
+    return (enCours.length ? enCours.map(carteFacture).join('') : '<div class="empty">Aucun habit au pressing en ce moment.</div>')
+      + (rendus.length ? '<h2>Déjà rendues</h2>' + rendus.map(carteFacture).join('') : '');
+  }
+  function ongletCommandes(cmds) {
+    if (!cmds.length) return '<div class="empty">Aucune commande en ligne pour l’instant.</div>';
+    return cmds.map(function (x) {
+      var st = STATUT[x.statut] || [x.statut, 'done'];
+      var arts = (x.articles || []).map(function (a) { return a.qte + ' ' + a.nom; }).join(', ');
+      return '<div class="card edge ' + st[1] + '"><div class="row between"><b>Commande n°' + x.id + '</b><span class="badge ' + st[1] + '">' + esc(st[0]) + '</span></div>'
+        + '<p class="small muted" style="margin:4px 0 0">Ramassage ' + esc(fdate(x.ramassage_date)) + ' · ' + esc(x.ramassage_creneau) + '<br>' + esc(x.adresse) + (x.quartier ? ', ' + esc(x.quartier) : '') + '</p>'
+        + (arts ? '<p class="small" style="margin:4px 0 0">' + esc(arts) + (x.total_estime ? ' · environ ' + money(x.total_estime) : '') + '</p>' : '')
+        + (x.message ? '<div class="msg">💬 ' + esc(x.message) + '</div>' : '')
+        + (x.facture ? '<p class="small" style="margin:6px 0 0">Facture N°' + x.facture + ' : suivez-la dans « Mes habits ».</p>' : '')
+        + (x.statut === 'nouvelle' ? '<button class="btn sm ghost" data-annuler="' + x.id + '" style="margin-top:8px">Annuler cette commande</button>' : '')
+        + '</div>';
+    }).join('');
+  }
+  function lierCommandes(body) {
+    body.onclick = function (e) {
+      var b = e.target.closest('[data-annuler]'); if (!b) return;
+      if (!confirm('Annuler la commande n°' + b.dataset.annuler + ' ?')) return;
+      busy(b, function () { return rpc('mp_annuler', { p_jeton: J, p_id: Number(b.dataset.annuler) }).then(function () { toast('Commande annulée'); return chargerEspace().then(dessinerEspace); }); });
+    };
+  }
+  function ongletInfos(c) {
+    return '<div class="card stack">'
+      + '<div class="kv"><span class="muted">Téléphone</span><b>+' + esc(c.telephone) + '</b></div>'
+      + '<div class="seg sex" id="m-sex"><a data-sex="M"' + (c.sexe === 'M' ? ' class="on"' : '') + '>Monsieur</a><a data-sex="F"' + (c.sexe === 'F' ? ' class="on"' : '') + '>Madame</a></div>'
+      + '<div class="grid2"><div><label class="f">Nom</label><input class="i" id="m-nom" value="' + esc(c.nom) + '"></div><div><label class="f">Prénom</label><input class="i" id="m-prenom" value="' + esc(c.prenom) + '"></div></div>'
+      + '<div><label class="f">Adresse</label><input class="i" id="m-adr" value="' + esc(c.adresse) + '"></div>'
+      + '<div class="grid2"><div><label class="f">Quartier</label><input class="i" id="m-q" value="' + esc(c.quartier) + '"></div><div><label class="f">Repère</label><input class="i" id="m-rep" value="' + esc(c.repere) + '"></div></div>'
+      + '<details><summary class="small">Changer mon code secret</summary><div class="grid2" style="margin-top:8px"><div><label class="f">Nouveau code</label><input class="i pinbox" id="m-code" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password"></div>'
+      + '<div><label class="f">Répétez</label><input class="i pinbox" id="m-code2" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password"></div></div></details>'
+      + '<button class="btn navy block" id="m-go">Enregistrer</button></div>'
+      + '<p class="small muted" style="text-align:center">Astuce : ajoutez cette page à l’écran d’accueil de votre téléphone pour la retrouver facilement.</p>';
+  }
+  function lierInfos(body, c) {
+    $('#m-sex', body).onclick = function (e) { var a = e.target.closest('[data-sex]'); if (!a) return; $$('#m-sex a', body).forEach(function (x) { x.classList.toggle('on', x === a); }); };
+    $('#m-go', body).onclick = function (e) {
+      busy(e.currentTarget, function () {
+        var s = $('#m-sex a.on', body);
+        var infos = { nom: $('#m-nom', body).value.trim().toUpperCase(), prenom: $('#m-prenom', body).value.trim(), sexe: s ? s.dataset.sex : '',
+          adresse: $('#m-adr', body).value.trim(), quartier: $('#m-q', body).value.trim(), repere: $('#m-rep', body).value.trim() };
+        var code = $('#m-code', body).value.trim();
+        if (code) {
+          if (!/^\d{4}$/.test(code)) throw new Error('Le code doit avoir 4 chiffres.');
+          if (code !== $('#m-code2', body).value.trim()) throw new Error('Les deux codes ne sont pas pareils.');
+          infos.code = code;
+        }
+        return rpc('mp_maj_compte', { p_jeton: J, p_infos: infos }).then(function () { toast('Enregistré ✔'); return chargerEspace().then(dessinerEspace); });
+      });
+    };
+  }
+
+  // ---------- démarrage ----------
+  if (!CONF || !CONF.url || !CONF.key) {
+    top('Mon pressing');
+    view('<div class="card stack"><b>Lien incomplet</b><p style="margin:0">Ouvrez la page avec le lien envoyé par votre pressing (sur WhatsApp).</p></div>');
+    return;
+  }
+  history.replaceState({ e: 'accueil' }, '');
+  var dejaAffiche = !!B;
+  if (B) ECRANS.accueil();
+  chargerBoutique().then(function () {
+    var st = history.state || {};
+    if (!dejaAffiche || (!J && st.e === 'accueil')) ECRANS.accueil();
+  }).catch(function (e) {
+    if (!B) { top('Mon pressing'); view('<div class="flash err">' + esc(e.message) + '</div><button class="btn block" onclick="location.reload()">Réessayer</button>'); }
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && J && history.state && history.state.e === 'espace') chargerEspace().then(dessinerEspace).catch(function () {});
+  });
+})();
+</script>
+</body>
+</html>

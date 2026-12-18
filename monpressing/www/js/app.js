@@ -5,6 +5,7 @@ import { invoicePdf, ticketPdf } from './pdf.js';
 import { bilanPdf, bilanXlsx, bilanFileName } from './export.js';
 import * as Charts from './charts.js';
 import * as Cloud from './cloud.js';
+import * as EL from './enligne.js';
 import { shareFile, saveFile, openExternal, waNumber, isNative, scheduleMonthlyReminder, waOpen, waSendImage, scheduleReminderNotif, hasNativeSpeech, listenNative } from './native.js';
 import * as P from './plus.js';
 import { executer as iaExecuter } from './ia.js';
@@ -338,10 +339,14 @@ routes.home = async () => {
   const now = new Date();
   const hello = now.getHours() < 18 ? 'Bonjour' : 'Bonsoir';
   const al = isAdmin() ? await P.alertes(await db.all('orders')) : [];
+  const web = (await EL.getConf()).actif ? await EL.cache() : null;
+  const webN = web ? (web.commandes || []).filter((x) => x.statut === 'nouvelle').length : 0, webC = web ? (web.comptes || []).length : 0;
+  const webHtml = webN + webC ? `<a href="#/enligne" class="card edge blue" style="display:block;text-decoration:none;color:inherit"><b style="color:var(--blue)">📥 ${[webN ? `${webN} commande(s) en ligne à confirmer` : '', webC ? `${webC} compte(s) client à confirmer` : ''].filter(Boolean).join(' · ')}</b><br><span class="small muted">Toucher pour voir</span></a>` : '';
   const alertesHtml = al.length ? `<div class="card edge late"><b style="color:var(--red)">🚨 À vérifier</b>${al.map((a) => `<p class="small" style="margin:6px 0 0">• ${esc(a.txt)}</p>`).join('')}<a class="small" href="#/caisse">Caisse du jour ›</a></div>` : '';
   const hv = view(`<h1>${hello} 👋</h1>
     <p class="muted" style="margin:4px 0 14px">${fmtDate(L.todayIso(), false)} · ${c.open} commande(s) en cours</p>
     ${backupNote}
+    ${webHtml}
     ${alertesHtml}
     ${reportCards}
     ${plan.due.length ? `<div class="card rem"><div class="row between"><b>💬 Relances à faire (${plan.due.length})</b><a class="small" href="#/reminders">Tout voir</a></div>
@@ -398,7 +403,8 @@ routes.new = async (_, q) => {
   let known = { fiche: 0, invoices: [] };
   let loyaltyOn = true;
   const promoOn = Object.fromEntries(promos.map((p) => [p.id, !!p.auto]));
-  const v = view(`<div class="card">
+  const webCmd = q.get('web') ? ((await EL.cache()).commandes || []).find((x) => String(x.id) === q.get('web')) : null;
+  const v = view(`${webCmd ? `<div class="note" style="margin-bottom:12px">📥 Commande en ligne n°${webCmd.id} de ${esc(webCmd.nom)} — ramassée le ${fmtDate(webCmd.ramassage_date, false)}${webCmd.note ? `<br>Remarque : ${esc(webCmd.note)}` : ''}</div>` : ''}<div class="card">
       <label class="f">Client</label>
       <div class="combo"><input class="i" id="n-client" placeholder="Choisir ou écrire un nom…" autocomplete="off" autocapitalize="words"><button class="combo-btn" id="n-open" type="button" aria-label="Liste">▾</button></div>
       <div id="n-list" class="sugg hidden"></div>
@@ -635,6 +641,7 @@ routes.new = async (_, q) => {
       arrears: s.arrears ? { amount: s.arrears, note: arrNotes.join(', ') } : null,
       homeOnly: washMode() === 'maison', deposit: $('#n-dep', v).value,
     });
+    if (webCmd) { try { await EL.statut(webCmd.id, 'facturee', `Vos habits sont au pressing : facture N°${o.number}.`, o.number); EL.publierSuivi().catch(() => {}); } catch (err) { toast('Commande en ligne : ' + err.message, true); } }
     const keep = Object.fromEntries(Object.entries(remember).filter(([, x]) => x !== undefined));
     if (Object.keys(keep).length) await L.setClientPrices(c.id, keep);
     if (s.arrears) await L.applyArrears(o, { fromFiche: s.arrFiche, fromInvoices: known.invoices.filter((x) => arrState.inv[x.number]).map((x) => x.number) });
@@ -686,6 +693,21 @@ routes.new = async (_, q) => {
   };
   $('#n-pend', v).onclick = (e) => { const x = e.target.closest('[data-pdx]'); if (!x) return; e.preventDefault(); const p = pend.splice(Number(x.dataset.pdx), 1)[0]; if (p) setQty(p.artId, (qty[p.artId] || 0) - 1); drawPend(); recalc(); };
   if (q.get('cid')) { const c = reg.find((x) => x.id === Number(q.get('cid'))); if (c) await choose(c); }
+  // --- MonPressing : facture d'une commande en ligne (client, habits, livraison déjà remplis)
+  if (webCmd) {
+    const pk = L.phoneKey(webCmd.telephone);
+    const c = pk && reg.find((x) => L.phoneKey(x.phone) === pk);
+    if (c) await choose(c);
+    else { startNew(webCmd.nom); $('#nc-phone', v).value = String(webCmd.telephone).replace(/^229/, '');
+      const sx = webCmd.sexe && $(`#nc-sex a[data-sex="${webCmd.sexe}"]`, v); if (sx) sx.classList.add('on'); }
+    for (const l of webCmd.articles || []) if (arts.find((a) => a.id === l.id)) setQty(l.id, (qty[l.id] || 0) + l.qte);
+    if (webCmd.livraison) {
+      $('#n-deliv', v).checked = true; $('#n-dbox', v).classList.remove('hidden');
+      $('#n-place', v).value = [webCmd.adresse, webCmd.quartier].filter(Boolean).join(', ');
+    }
+    $('#top .title') && ($('#top .title').textContent = `Facture · commande en ligne n°${webCmd.id}`);
+    toast(`Commande en ligne n°${webCmd.id} : comptez les pièces et corrigez si besoin.`);
+  }
   drawArrears();
   recalc();
 };
@@ -1247,6 +1269,168 @@ routes.cousin = async () => {
   }; });
 };
 
+// ---------------------------------------------------------------- MonPressing : commandes en ligne (espace client)
+const webDate = (c) => `${fmtDate(c.ramassage_date, false)} · ${c.ramassage_creneau || ''}`;
+const webNom = (c) => { const pk = L.phoneKey(c.telephone); const r = pk && REG.find((x) => L.phoneKey(x.phone) === pk); return r ? `${L.civility(r.sex)} ${L.clientDisplay(r)}` : c.nom; };
+const webTel = (t) => String(t || '').replace(/^229/, '');
+
+routes.enligne = async () => {
+  setNav('more');
+  const conf = await EL.getConf();
+  const cloud = await Cloud.getCloud();
+  if (!conf.actif) {
+    setTop({ title: 'Commandes en ligne', back: '#/more' });
+    const v = view(`<div class="card stack"><b>📥 Vos clients commandent depuis chez eux</b>
+      <p style="margin:0">Une page internet à votre nom : le client choisit ses habits, donne son adresse et le moment du <b>ramassage</b>, et demande la <b>livraison</b>.
+      Il peut commander <b>sans compte</b>, ou se connecter avec son <b>numéro + un code à 4 chiffres</b> pour suivre ses habits, ses factures et ce qu’il doit.</p>
+      <p class="small muted" style="margin:0">Les commandes arrivent ici et sur l’accueil. Les factures d’un client ne deviennent visibles qu’après que vous avez confirmé son compte.</p></div>
+      ${isAdmin() ? `<div class="card stack"><b>Mise en route (une seule fois, 3 minutes)</b>
+        <p class="small" style="margin:0"><b>1.</b> Le même projet Supabase que la sauvegarde en ligne sert pour l’espace client.</p>
+        ${cloud.url && cloud.key ? `<p class="small" style="margin:0">✅ Projet trouvé : ${esc(Cloud.normalizeUrl(cloud.url))}</p>`
+          : `<div><label class="f">Adresse du projet Supabase</label><input class="i" id="w-url" placeholder="https://xxxx.supabase.co" autocomplete="off" autocapitalize="off"></div>
+             <div><label class="f">Clé « anon public » ou « publishable »</label><input class="i" id="w-key" autocomplete="off" autocapitalize="off"></div>
+             <p class="small muted" style="margin:0">Pas encore de projet ? Voir <a href="#/backup">Sauvegarde des données</a> › « Comment faire ? », étape 1.</p>`}
+        <p class="small" style="margin:0"><b>2.</b> Copiez le code, puis sur supabase.com ouvrez <b>SQL Editor</b> › collez › <b>Run</b>.</p>
+        <button class="btn block" id="w-sql">Copier le code</button>
+        <p class="small" style="margin:0"><b>3.</b> Revenez ici et touchez :</p>
+        <button class="btn primary big block" id="w-go">Tester et ouvrir les commandes en ligne</button>
+        <p class="small muted" style="margin:0">Le code contient une clé secrète propre à ce téléphone : ne le partagez pas. Sur un nouveau téléphone, refaites ces étapes (les comptes et commandes des clients sont gardés).</p></div>`
+      : '<a class="btn navy block" href="#/unlock?next=enligne">Déverrouiller le mode admin pour l’installer</a>'}`);
+    if (!isAdmin()) return;
+    const saveCloud = async () => {
+      if (cloud.url && cloud.key) return cloud;
+      const c = { ...cloud, url: Cloud.normalizeUrl($('#w-url', v).value), key: $('#w-key', v).value.trim().replace(/\s+/g, '') };
+      if (!/^https:\/\//.test(c.url) || !c.key) throw new Error('Adresse ou clé manquante.');
+      if (/^sb_secret_/.test(c.key) || /service_role/.test(c.key)) throw new Error('Cette clé est la clé SECRÈTE : prenez la clé « publishable » ou « anon ».');
+      await Cloud.setCloud(c); return c;
+    };
+    $('#w-sql', v).onclick = async () => {
+      const c = conf.secret ? conf : await EL.nouveauSecret();
+      const code = EL.sql(c.secret);
+      try { await navigator.clipboard.writeText(code); toast('Code copié : collez-le dans Supabase › SQL Editor'); }
+      catch (e) { await ask({ title: 'Code à coller dans Supabase', ok: 'OK', body: `<textarea class="i" rows="9" style="font-size:.7rem" readonly>${esc(code)}</textarea>` }); }
+    };
+    $('#w-go', v).onclick = (e) => busy(e.currentTarget, async () => {
+      await saveCloud();
+      if (!(await EL.getConf()).secret) throw new Error('Copiez d’abord le code (étape 2) et lancez-le dans Supabase.');
+      await EL.installer(S);
+      toast('Commandes en ligne ouvertes ✔'); routes.enligne();
+    });
+    return;
+  }
+
+  setTop({ title: 'Commandes en ligne', back: '#/more', right: '<button class="pill" id="w-re">↻</button>' });
+  const lien = EL.lienClient(cloud);
+  const pub = `Bonjour ! Vous pouvez maintenant commander chez ${S.name || 'nous'} depuis chez vous : on vient chercher vos habits et on vous les rapporte. Suivez aussi vos habits et vos factures ici 👉 ${lien}`;
+  let r = await EL.cache();
+  let ouvert = '';
+  const carte = (c) => {
+    const [lab, tone] = EL.STATUTS[c.statut] || [c.statut, 'done'];
+    const arts = (c.articles || []).map((a) => `${a.qte} ${a.nom}`).join(', ');
+    return `<div class="card edge ${tone}" data-wid="${c.id}">
+      <div class="row between"><b>N°${c.id} · ${esc(webNom(c))}</b><span class="badge ${tone}">${lab}</span></div>
+      <p class="small" style="margin:6px 0 0">🚚 Ramassage <b>${esc(webDate(c))}</b><br>📍 ${esc(c.adresse)}${c.quartier ? ', ' + esc(c.quartier) : ''}${c.repere ? ` (${esc(c.repere)})` : ''}
+        <br>📞 ${esc(webTel(c.telephone))}${c.avec_compte ? ' · a un compte' : ' · sans compte'}${c.livraison ? ' · <b>livraison demandée</b>' : ''}</p>
+      <p class="small" style="margin:4px 0 0">${arts ? esc(arts) + ` · environ ${money(c.total_estime)}` : '<span class="muted">Pièces à compter au ramassage</span>'}</p>
+      ${c.note ? `<p class="small" style="margin:4px 0 0">💬 « ${esc(c.note)} »</p>` : ''}
+      ${c.message && c.statut !== 'nouvelle' ? `<p class="small muted" style="margin:4px 0 0">Message envoyé : ${esc(c.message)}</p>` : ''}
+      ${c.facture ? `<a class="small" href="#/order/${c.facture}">Facture N°${c.facture} ›</a>` : ''}
+      <div class="btns" style="margin-top:10px">
+        ${c.statut === 'nouvelle' ? `<button class="btn green sm" data-w="ok">✅ Accepter</button><button class="btn sm ghost" data-w="non">Refuser</button>` : ''}
+        ${['nouvelle', 'acceptee', 'ramassee'].includes(c.statut) ? `<a class="btn primary sm" href="#/new?web=${c.id}">🧾 Faire la facture</a>` : ''}
+        <button class="btn wa sm" data-w="wa">WhatsApp</button>
+        <a class="btn sm" href="tel:${esc(webTel(c.telephone))}">📞 Appeler</a>
+      </div></div>`;
+  };
+  const compteCarte = (c) => {
+    const pk = L.phoneKey(c.telephone), known = pk && REG.find((x) => L.phoneKey(x.phone) === pk);
+    return `<div class="card edge orange" data-tel="${esc(c.telephone)}"><b>${esc(L.civility(c.sexe))} ${esc(c.nom)} ${esc(c.prenom || '')}</b>
+      <p class="small" style="margin:4px 0 0">📞 ${esc(webTel(c.telephone))}${c.quartier ? ' · ' + esc(c.quartier) : ''} · inscrit le ${fmtDate(c.cree, false)}<br>
+      ${known ? `✅ Ce numéro est celui de votre client <b>${esc(L.clientDisplay(known))}</b>` : '⚠️ Numéro inconnu dans vos clients'}</p>
+      <div class="btns" style="margin-top:8px"><button class="btn green sm" data-c="ok">Confirmer</button><button class="btn sm ghost" data-c="del">Supprimer</button></div></div>`;
+  };
+  const draw = () => {
+    const cmds = r.commandes || [];
+    const nouv = cmds.filter((c) => c.statut === 'nouvelle'), cours = cmds.filter((c) => ['acceptee', 'ramassee'].includes(c.statut));
+    const fini = cmds.filter((c) => !['nouvelle', 'acceptee', 'ramassee'].includes(c.statut));
+    const v = view(`${S.webClosed ? '<div class="note" style="margin-bottom:12px">⛔ Les commandes en ligne sont <b>fermées</b> (Réglages de la page ci-dessous).</div>' : ''}
+      ${(r.comptes || []).length ? `<h2>Comptes à confirmer (${r.comptes.length})</h2><p class="small muted" style="margin:0 0 8px">Confirmez seulement si ce numéro est bien celui de la personne : ses factures et ce qu’elle doit deviendront visibles pour elle.</p>${r.comptes.map(compteCarte).join('')}` : ''}
+      <h2>Nouvelles (${nouv.length})</h2>${nouv.map(carte).join('') || '<div class="empty" style="padding:14px">Aucune nouvelle commande.</div>'}
+      ${cours.length ? `<h2>À ramasser / en cours (${cours.length})</h2>${cours.map(carte).join('')}` : ''}
+      ${fini.length ? `<details ${ouvert}><summary class="small muted" style="margin:14px 0 8px">Terminées, 30 derniers jours (${fini.length})</summary>${fini.map(carte).join('')}</details>` : ''}
+      <div class="card stack" style="margin-top:14px"><b>🔗 Lien de vos clients</b>
+        <p class="small muted" style="margin:0;word-break:break-all">${esc(lien)}</p>
+        <div class="btns"><button class="btn wa" id="w-share">Envoyer sur WhatsApp</button><button class="btn" id="w-copy">Copier le lien</button></div>
+        <p class="small muted" style="margin:0">Mettez-le en statut WhatsApp, dans votre profil Business et envoyez-le à vos clients. ${r.nbComptes != null ? `${r.nbComptes} client(s) ont un compte.` : ''}</p></div>
+      <details class="card"><summary><b>⚙️ Réglages de la page</b></summary><div class="stack" style="margin-top:10px">
+        <label class="check"><input type="checkbox" id="w-open" ${S.webClosed ? '' : 'checked'}> Commandes en ligne ouvertes</label>
+        <div><label class="f">Message d’accueil</label><textarea class="i" id="w-msg" rows="2" placeholder="On vient chercher vos habits chez vous…">${esc(S.webWelcome || '')}</textarea></div>
+        <p class="small muted" style="margin:0">Prix publiés : ceux de Réglages et tarifs. Frais de déplacement : ${money(S.deliveryFee)} par commande (ramassage + livraison).</p>
+        <button class="btn navy block" id="w-pub">Enregistrer et publier les prix</button>
+        <button class="btn block" id="w-code">🔑 Nouveau code pour un client (code oublié)</button>
+        ${isAdmin() ? '<button class="btn ghost block" id="w-reset">Réinstaller (nouveau téléphone, code SQL)</button>' : ''}</div></details>
+      <p class="small muted" style="text-align:center">${r.at ? 'Mis à jour ' + fmtDate(r.at) : ''}</p>`);
+    bind(v);
+  };
+  const recharger = async (quiet) => {
+    try { r = await EL.lire(); if (location.hash.startsWith('#/enligne')) { ouvert = $('details[open] summary.small') ? 'open' : ''; draw(); } }
+    catch (e) { if (!quiet) toast(e.message, true); }
+  };
+  const bind = (v) => {
+    $('#w-re').onclick = (e) => busy(e.currentTarget, () => recharger());
+    $('#w-share', v).onclick = () => openExternal(`https://wa.me/?text=${encodeURIComponent(pub)}`);
+    $('#w-copy', v).onclick = async () => { try { await navigator.clipboard.writeText(lien); toast('Lien copié'); } catch (e) { await ask({ title: 'Lien de vos clients', ok: 'OK', body: `<textarea class="i" rows="4" readonly>${esc(lien)}</textarea>` }); } };
+    $('#w-pub', v).onclick = (e) => busy(e.currentTarget, async () => {
+      S.webClosed = !$('#w-open', v).checked; S.webWelcome = $('#w-msg', v).value.trim(); await L.saveSettings(S);
+      await EL.publierBoutique(S); toast('Page mise à jour ✔'); draw();
+    });
+    $('#w-code', v).onclick = async () => {
+      const m = await ask({ title: 'Nouveau code pour un client', ok: 'Changer le code', body: `<label class="f">Numéro du client</label><input class="i" id="m-tel" type="tel" inputmode="tel">
+        <label class="f" style="margin-top:8px">Nouveau code (4 chiffres)</label><input class="i" id="m-code" inputmode="numeric" maxlength="4" value="${String(Math.floor(1000 + Math.random() * 9000))}">` });
+      if (!m) return;
+      const tel = $('#m-tel', m).value, code = $('#m-code', m).value.trim();
+      try { await EL.compte(tel, 'code', code); } catch (e) { toast(e.message, true); return; }
+      toast('Code changé ✔');
+      waOpen(tel, `Bonjour, votre nouveau code pour votre espace ${S.name || ''} est : ${code}. Vous pourrez le changer dans « Mes infos ». ${lien}`, S);
+    };
+    if ($('#w-reset', v)) $('#w-reset', v).onclick = async () => {
+      if (!(await ask({ title: 'Réinstaller l’espace client ?', text: 'Un nouveau code SQL sera à coller dans Supabase. Les comptes et commandes des clients sont gardés.', ok: 'Réinstaller' }))) return;
+      await EL.setConf({ ...(await EL.getConf()), actif: false }); routes.enligne();
+    };
+    $$('[data-wid]', v).forEach((card) => { card.onclick = async (e) => {
+      const b = e.target.closest('[data-w]'); if (!b) return;
+      const c = (r.commandes || []).find((x) => String(x.id) === card.dataset.wid);
+      const nom = webNom(c);
+      if (b.dataset.w === 'wa') { waOpen(c.telephone, `Bonjour ${nom}, au sujet de votre commande en ligne n°${c.id} : `, S); return; }
+      if (b.dataset.w === 'ok') {
+        const m = await ask({ title: `Accepter la commande n°${c.id}`, ok: 'Accepter et prévenir', body: `<label class="f">Message au client (WhatsApp et sur sa page)</label>
+          <textarea class="i" id="m-msg" rows="4">Bonjour ${esc(nom)}, votre commande n°${c.id} est confirmée ✅. Nous passons chercher vos habits ${esc(webDate(c))}${c.livraison ? ' et nous vous les rapporterons propres' : ''}. Merci de votre confiance !</textarea>` });
+        if (!m) return; const msg = $('#m-msg', m).value.trim();
+        await busy(b, async () => { await EL.statut(c.id, 'acceptee', msg); waOpen(c.telephone, msg, S); r = await EL.cache(); draw(); }); return;
+      }
+      if (b.dataset.w === 'non') {
+        const m = await ask({ title: `Refuser la commande n°${c.id}`, ok: 'Refuser et prévenir', danger: true, body: `<label class="f">Message au client</label>
+          <textarea class="i" id="m-msg" rows="4">Bonjour ${esc(nom)}, désolé, nous ne pouvons pas passer ${esc(webDate(c))}. Pouvons-nous convenir d’un autre moment ?</textarea>` });
+        if (!m) return; const msg = $('#m-msg', m).value.trim();
+        await busy(b, async () => { await EL.statut(c.id, 'refusee', msg); waOpen(c.telephone, msg, S); r = await EL.cache(); draw(); });
+      }
+    }; });
+    $$('[data-tel]', v).forEach((card) => { card.onclick = async (e) => {
+      const b = e.target.closest('[data-c]'); if (!b) return;
+      const tel = card.dataset.tel;
+      if (b.dataset.c === 'del' && !(await ask({ title: 'Supprimer ce compte ?', text: 'La personne ne pourra plus se connecter (elle pourra recréer un compte).', ok: 'Supprimer', danger: true }))) return;
+      await busy(b, async () => {
+        await EL.compte(tel, b.dataset.c === 'ok' ? 'confirmer' : 'supprimer');
+        if (b.dataset.c === 'ok') { await EL.publierSuivi(true); toast('Compte confirmé : le client voit ses habits et factures ✔'); }
+        await recharger();
+      });
+    }; });
+  };
+  draw();
+  recharger(true);
+  EL.publierSuivi().catch(() => {});
+};
+
 // ---------------------------------------------------------------- MonPressing : caisse, assistant, détachage, IA
 const PROMO_IA = [];   // idées de promotions proposées par l'IA (le temps de la session)
 let CHAT = [];         // conversation avec l'assistant du patron
@@ -1357,6 +1541,7 @@ routes.more = async () => {
   const v = view(`<div class="card menu">
       <a href="#/ironing"><span class="ic">👕</span>Repassage</a>
       <a href="#/clients"><span class="ic">👥</span>Clients</a>
+      <a href="#/enligne"><span class="ic">📥</span>Commandes en ligne</a>
       <a href="#/promos"><span class="ic">🏷️</span>Promotions${lock()}</a>
       <a href="#/claims"><span class="ic">⚠️</span>Réclamations</a>
       <a href="#/reminders"><span class="ic">💬</span>Relances des impayés</a>
@@ -1798,6 +1983,22 @@ function startAutoBackup() {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
   }
   setTimeout(run, 4000);
+  startEnligne();
+}
+
+// MonPressing : relève les commandes en ligne toutes les 3 minutes (et au retour dans l'appli), publie le suivi des habits.
+let webTimer = null;
+function startEnligne() {
+  const run = () => EL.tourner((n) => {
+    toast(`📥 ${n} nouvelle(s) demande(s) en ligne`); try { beep(); } catch (e) {}
+    const h = location.hash; if (!h || h.startsWith('#/home') || h.startsWith('#/enligne')) render();
+  });
+  if (!webTimer) {
+    webTimer = setInterval(run, 3 * 60e3);
+    window.addEventListener('online', run);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
+  }
+  setTimeout(run, 2500);
 }
 
 async function boot() {
